@@ -1,0 +1,7 @@
+//! Offline fixed-point flat-to-flat perpetual position cycle reconstructor for Rattle.
+#![dialect(Rust)]
+
+mod lifecycle;
+mod split;
+
+pub use lifecycle::{Cycle, Direction, Error, Execution, SCALE, reconstruct};

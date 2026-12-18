@@ -1,0 +1,201 @@
+//! Reconstructs flat-to-flat long/short position cycles and splits flip executions.
+
+pub const SCALE: u64 = 100_000_000;
+const BPS: u64 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Long,
+    Short,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    EmptyFills,
+    ZeroPrice,
+    ZeroQuantity,
+    InvalidRate,
+    Overflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Execution {
+    pub side: Direction,
+    pub price: u64,
+    pub quantity: u64,
+    pub fee_bps: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    pub direction: Direction,
+    pub closed: bool,
+    pub peak_units: u64,
+    pub closed_units: u64,
+    pub remaining_units: u64,
+    pub avg_entry: u64,
+    pub avg_exit: u64,
+    pub gross_pnl: i128,
+    pub fees: u64,
+    pub net_pnl: i128,
+}
+
+fn round_div(n: u128, d: u128) -> Result<u64, Error> {
+    let q = n / d + if (n % d) * 2 >= d { 1 } else { 0 };
+    if q > u64::MAX as u128 {
+        return Err(Error::Overflow);
+    }
+    Ok(q as u64)
+}
+
+fn notional_and_fee(price: u64, qty: u64, fee_bps: u64) -> Result<(u64, u64), Error> {
+    let notional = round_div(price as u128 * qty as u128, SCALE as u128)?;
+    let fee = round_div(notional as u128 * fee_bps as u128, BPS as u128)?;
+    Ok((notional, fee))
+}
+
+struct Active {
+    dir: Direction,
+    open_units: u64,
+    peak_units: u64,
+    total_opened: u64,
+    total_closed: u64,
+    entry_weighted: u128,
+    exit_weighted: u128,
+    gross_pnl: i128,
+    fees: u64,
+}
+
+impl Active {
+    fn open(dir: Direction, price: u64, qty: u64, fee_bps: u64) -> Result<Self, Error> {
+        let (_, fee) = notional_and_fee(price, qty, fee_bps)?;
+        Ok(Self {
+            dir,
+            open_units: qty,
+            peak_units: qty,
+            total_opened: qty,
+            total_closed: 0,
+            entry_weighted: price as u128 * qty as u128,
+            exit_weighted: 0,
+            gross_pnl: 0,
+            fees: fee,
+        })
+    }
+
+    fn add(&mut self, price: u64, qty: u64, fee_bps: u64) -> Result<(), Error> {
+        let (_, fee) = notional_and_fee(price, qty, fee_bps)?;
+        self.open_units = self.open_units.checked_add(qty).ok_or(Error::Overflow)?;
+        if self.open_units > self.peak_units {
+            self.peak_units = self.open_units;
+        }
+        self.total_opened = self.total_opened.checked_add(qty).ok_or(Error::Overflow)?;
+        self.entry_weighted += price as u128 * qty as u128;
+        self.fees = self.fees.checked_add(fee).ok_or(Error::Overflow)?;
+        Ok(())
+    }
+
+    fn reduce(&mut self, price: u64, close_qty: u64, fee_bps: u64) -> Result<(), Error> {
+        let avg_in = round_div(self.entry_weighted, self.total_opened as u128)?;
+        let (in_notional, _) = notional_and_fee(avg_in, close_qty, 0)?;
+        let (out_notional, fee) = notional_and_fee(price, close_qty, fee_bps)?;
+        let delta = match self.dir {
+            Direction::Long => out_notional as i128 - in_notional as i128,
+            Direction::Short => in_notional as i128 - out_notional as i128,
+        };
+        self.open_units -= close_qty;
+        self.total_closed = self.total_closed.checked_add(close_qty).ok_or(Error::Overflow)?;
+        self.exit_weighted += price as u128 * close_qty as u128;
+        self.gross_pnl += delta;
+        self.fees = self.fees.checked_add(fee).ok_or(Error::Overflow)?;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Cycle, Error> {
+        let avg_entry = round_div(self.entry_weighted, self.total_opened as u128)?;
+        let avg_exit = if self.total_closed > 0 {
+            round_div(self.exit_weighted, self.total_closed as u128)?
+        } else {
+            0
+        };
+        Ok(Cycle {
+            direction: self.dir,
+            closed: self.open_units == 0,
+            peak_units: self.peak_units,
+            closed_units: self.total_closed,
+            remaining_units: self.open_units,
+            avg_entry,
+            avg_exit,
+            gross_pnl: self.gross_pnl,
+            fees: self.fees,
+            net_pnl: self.gross_pnl - self.fees as i128,
+        })
+    }
+}
+
+pub fn reconstruct(fills: &[Execution]) -> Result<Vec<Cycle>, Error> {
+    if fills.is_empty() {
+        return Err(Error::EmptyFills);
+    }
+    let mut cycles = Vec::new();
+    let mut current: Option<Active> = None;
+
+    for f in fills {
+        if f.price == 0 {
+            return Err(Error::ZeroPrice);
+        }
+        if f.quantity == 0 {
+            return Err(Error::ZeroQuantity);
+        }
+        if f.fee_bps > BPS {
+            return Err(Error::InvalidRate);
+        }
+        match current.take() {
+            None => {
+                current = Some(Active::open(f.side, f.price, f.quantity, f.fee_bps)?);
+            }
+            Some(mut act) if act.dir == f.side => {
+                act.add(f.price, f.quantity, f.fee_bps)?;
+                current = Some(act);
+            }
+            Some(mut act) => {
+                let closed = crate::split::closing_part(act.open_units, f.quantity);
+                let opened = crate::split::opening_remainder(f.quantity, closed);
+                act.reduce(f.price, closed, f.fee_bps)?;
+                if act.open_units == 0 {
+                    cycles.push(act.finish()?);
+                    if opened > 0 {
+                        current = Some(Active::open(f.side, f.price, opened, f.fee_bps)?);
+                    }
+                } else {
+                    current = Some(act);
+                }
+            }
+        }
+    }
+    if let Some(act) = current {
+        cycles.push(act.finish()?);
+    }
+    Ok(cycles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_flip_order_into_two_distinct_cycles() {
+        // Open +2 @ 100, flip sell 5 @ 110 (closes 2 long for +20 gross, opens 3 short @ 110), cover buy 3 @ 90 (+60 gross)
+        let fills = [
+            Execution { side: Direction::Long, price: 100 * SCALE, quantity: 2 * SCALE, fee_bps: 10 },
+            Execution { side: Direction::Short, price: 110 * SCALE, quantity: 5 * SCALE, fee_bps: 10 },
+            Execution { side: Direction::Long, price: 90 * SCALE, quantity: 3 * SCALE, fee_bps: 10 },
+        ];
+        let out = reconstruct(&fills).unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(out[0].closed && out[0].direction == Direction::Long);
+        assert_eq!(out[0].gross_pnl, 20 * SCALE as i128);
+        assert!(out[1].closed && out[1].direction == Direction::Short);
+        assert_eq!(out[1].peak_units, 3 * SCALE);
+        assert_eq!(out[1].gross_pnl, 60 * SCALE as i128);
+    }
+}

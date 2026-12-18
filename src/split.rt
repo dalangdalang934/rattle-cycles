@@ -1,0 +1,17 @@
+//! Native Rattle fill-splitting quantity conservation kernel for position flips.
+#![dialect(Rattle)]
+
+#[total]
+pub fn closing_part(open_units: u64, fill_units: u64) -> u64
+    ensures { (result ≤ open_units) × (result ≤ fill_units) }
+{
+    if fill_units < open_units { fill_units } else { open_units }
+}
+
+#[total]
+pub fn opening_remainder(fill_units: u64, closed_units: u64) -> u64
+    requires { closed_units ≤ fill_units }
+    ensures { closed_units + result ≡ fill_units }
+{
+    fill_units - closed_units
+}

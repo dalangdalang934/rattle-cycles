@@ -1,0 +1,115 @@
+use rattle_cycles::{Direction, Error, Execution, SCALE, reconstruct};
+
+const USAGE: &str = "Rattle Cycles | Flat-to-flat perpetual position lifecycle reconstructor
+Usage: cycles SIDE:PRICE:QUANTITY:FEE_BPS [...]
+Example: cycles buy:100:2:10 sell:110:5:10 buy:90:3:10";
+
+fn parse_dec(text: &str) -> Result<u64, &'static str> {
+    let invalid = "expected nonnegative decimal with at most 8 places";
+    let (whole, frac) = match text.split_once('.') {
+        Some((_, "")) => return Err(invalid),
+        Some(p) => p,
+        None => (text, ""),
+    };
+    if whole.is_empty() || frac.len() > 8 {
+        return Err(invalid);
+    }
+    let mut val = 0u64;
+    for part in [whole, frac] {
+        for b in part.bytes() {
+            if !b.is_ascii_digit() {
+                return Err(invalid);
+            }
+            val = val.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as u64)).ok_or("overflow")?;
+        }
+    }
+    for _ in frac.len()..8 {
+        val = val.checked_mul(10).ok_or("overflow")?;
+    }
+    Ok(val)
+}
+
+fn fmt_dec(v: u64) -> String {
+    let whole = v / SCALE;
+    let frac = v % SCALE;
+    if frac == 0 {
+        format!("{whole}")
+    } else {
+        let s = format!("{frac:08}");
+        format!("{whole}.{}", s.trim_end_matches('0'))
+    }
+}
+
+fn fmt_signed(v: i128) -> String {
+    if v < 0 {
+        format!("-{}", fmt_dec((-v) as u64))
+    } else {
+        fmt_dec(v as u64)
+    }
+}
+
+fn parse_fill(raw: &str) -> Result<Execution, &'static str> {
+    let p: Vec<&str> = raw.split(':').collect();
+    if p.len() != 4 {
+        return Err("expected SIDE:PRICE:QUANTITY:FEE_BPS");
+    }
+    let side = match p[0] {
+        "buy" | "long" => Direction::Long,
+        "sell" | "short" => Direction::Short,
+        _ => return Err("side must be buy or sell"),
+    };
+    Ok(Execution {
+        side,
+        price: parse_dec(p[1])?,
+        quantity: parse_dec(p[2])?,
+        fee_bps: p[3].parse().map_err(|_| "fee_bps must be integer")?,
+    })
+}
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        println!("{USAGE}");
+        return;
+    }
+    let mut fills = Vec::new();
+    for a in &args {
+        match parse_fill(a) {
+            Ok(f) => fills.push(f),
+            Err(m) => {
+                eprintln!("error: {m} ({a})");
+                std::process::exit(1);
+            }
+        }
+    }
+    match reconstruct(&fills) {
+        Ok(list) => {
+            for (i, c) in list.iter().enumerate() {
+                let dir = match c.direction { Direction::Long => "LONG", Direction::Short => "SHORT" };
+                let st = if c.closed { "CLOSED" } else { "OPEN" };
+                println!(
+                    "cycle #{} [{dir} {st}] peak={} entry={} exit={} gross={} fees={} net={}",
+                    i + 1,
+                    fmt_dec(c.peak_units),
+                    fmt_dec(c.avg_entry),
+                    fmt_dec(c.avg_exit),
+                    fmt_signed(c.gross_pnl),
+                    fmt_dec(c.fees),
+                    fmt_signed(c.net_pnl)
+                );
+            }
+        }
+        Err(err) => {
+            let msg = match err {
+                Error::EmptyFills => "no execution fills provided",
+                Error::ZeroPrice => "price must be positive",
+                Error::ZeroQuantity => "quantity must be positive",
+                Error::InvalidRate => "fee_bps must be 0..=10000",
+                Error::Overflow => "arithmetic overflow",
+            };
+            eprintln!("error: {msg}");
+            std::process::exit(1);
+        }
+    }
+}
+

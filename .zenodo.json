@@ -1,0 +1,30 @@
+{
+  "title": "rattle-cycles v0.1.0: Fixed-Point Flat-to-Flat Perpetual Position Lifecycle Reconstructor in Anthropic Rattle",
+  "upload_type": "software",
+  "description": "<p>Offline 8-decimal fixed-point trade-fill lifecycle reconstructor written for Anthropic Rattle (<code>#![dialect(Rattle)]</code> fill-splitting conservation contracts plus AnTT configuration) with zero-Cargo Rust 2024 local preview. Groups raw execution fills into distinct flat-to-flat long and short rounds, automatically splitting zero-crossing flip orders while preserving exact realized PnL and fee totals.</p><p>Interactive browser counterpart: <a href=\"https://holdwins.com/en/hyperliquid-tracker/\">HoldWins On-Chain Perpetual Whale Position Cycle Explorer</a>.</p>",
+  "creators": [
+    {
+      "name": "HoldWins Quant Engineering"
+    }
+  ],
+  "license": "MIT",
+  "keywords": [
+    "Rattle programming language",
+    "AnTT",
+    "formal verification",
+    "perpetual futures",
+    "position lifecycle",
+    "realized PnL",
+    "fixed-point arithmetic"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://holdwins.com/en/hyperliquid-tracker/",
+      "relation": "isSupplementTo"
+    },
+    {
+      "identifier": "https://holdwins.com/hyperliquid-tracker/",
+      "relation": "isSupplementTo"
+    }
+  ]
+}
