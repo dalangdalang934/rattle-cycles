@@ -30,6 +30,7 @@ cycle #2 [SHORT CLOSED] peak=3 entry=110 exit=90 gross=60 fees=0.6 net=59.4
 Browser-based public perpetual lifecycle analytics (maintained by [HoldWins Quant Engineering](https://holdwins.com)):
 
 - [Hyperliquid On-Chain Whale Radar & Flat-to-Flat Position Cycle Explorer](https://holdwins.com/en/hyperliquid-tracker/) · [巨鲸永续持仓周期雷达](https://holdwins.com/hyperliquid-tracker/)
+- [Blind Historical Futures Candlestick Replay & Execution Simulator](https://holdwins.com/en/kline/) · [K 线盘感盲测训练器](https://holdwins.com/kline/)
 - [Live Perpetual Open Interest & Funding Anomaly Monitor](https://holdwins.com/en/market-intel/) · [合约异动监测](https://holdwins.com/market-intel/)
 
 ## Status & License
